@@ -93,12 +93,51 @@ def sampling_overrides(args, attempt: int) -> dict:
     escape repetition.  ``args.seed``, when set, gives every request the
     seed ``args.seed + attempt``.
     """
-    raise NotImplementedError
+    temperature = TEMPERATURE_BY_ATTEMPT[min(attempt, len(TEMPERATURE_BY_ATTEMPT) - 1)]
+    override = getattr(args, "temperature", None)
+    if attempt == 0 and override is not None:
+        temperature = override
+    result = {"temperature": temperature}
+    seed = getattr(args, "seed", None)
+    if seed is not None:
+        result["seed"] = seed + attempt
+    return result
 
 
 def vllm_server_command(model_name_or_path, args, unknown_args=None) -> list:
     """The ``vllm serve`` command line; adds ``--seed`` when ``args.seed`` is set."""
-    raise NotImplementedError
+    cmd = [
+        "vllm",
+        "serve",
+        model_name_or_path,
+        "--port",
+        str(args.port),
+        "--disable-log-requests",
+        "--uvicorn-log-level",
+        "warning",
+        "--served-model-name",
+        "olmocr",
+        "--tensor-parallel-size",
+        str(args.tensor_parallel_size),
+        "--data-parallel-size",
+        str(args.data_parallel_size),
+        "--limit-mm-per-prompt",
+        '{"video": 0}',  # Disabling video encoder saves RAM that you can put towards the KV cache, thanks @charitarthchugh
+    ]
+
+    if args.gpu_memory_utilization is not None:
+        cmd.extend(["--gpu-memory-utilization", str(args.gpu_memory_utilization)])
+
+    if args.max_model_len is not None:
+        cmd.extend(["--max-model-len", str(args.max_model_len)])
+
+    if getattr(args, "seed", None) is not None:
+        cmd.extend(["--seed", str(args.seed)])
+
+    if unknown_args:
+        cmd.extend(unknown_args)
+
+    return cmd
 
 pdf_render_max_workers_limit = asyncio.BoundedSemaphore(int(float(os.environ.get("BEAKER_ASSIGNED_CPU_COUNT", max(1, multiprocessing.cpu_count() - 2)))))
 max_concurrent_requests_limit = asyncio.BoundedSemaphore(1)  # Actual value set by args in main()
@@ -177,9 +216,6 @@ async def try_single_page(
     COMPLETION_URL = f"{args.server.rstrip('/')}/chat/completions"
     MODEL_MAX_CONTEXT = 16384
 
-    temp_idx = min(attempt, len(TEMPERATURE_BY_ATTEMPT) - 1)
-    temperature = TEMPERATURE_BY_ATTEMPT[temp_idx]
-
     api_key = args.api_key if args.server and hasattr(args, "api_key") else None
 
     try:
@@ -190,7 +226,7 @@ async def try_single_page(
             image_rotation=rotation,
             model_name=args.model,
         )
-        query["temperature"] = temperature
+        query.update(sampling_overrides(args, attempt))
 
         if args.guided_decoding:
             query["guided_regex"] = (
@@ -821,33 +857,7 @@ async def worker(args, work_queue: WorkQueue, worker_id):
 
 
 async def vllm_server_task(model_name_or_path, args, unknown_args=None):
-    cmd = [
-        "vllm",
-        "serve",
-        model_name_or_path,
-        "--port",
-        str(args.port),
-        "--disable-log-requests",
-        "--uvicorn-log-level",
-        "warning",
-        "--served-model-name",
-        "olmocr",
-        "--tensor-parallel-size",
-        str(args.tensor_parallel_size),
-        "--data-parallel-size",
-        str(args.data_parallel_size),
-        "--limit-mm-per-prompt",
-        '{"video": 0}',  # Disabling video encoder saves RAM that you can put towards the KV cache, thanks @charitarthchugh
-    ]
-
-    if args.gpu_memory_utilization is not None:
-        cmd.extend(["--gpu-memory-utilization", str(args.gpu_memory_utilization)])
-
-    if args.max_model_len is not None:
-        cmd.extend(["--max-model-len", str(args.max_model_len)])
-
-    if unknown_args:
-        cmd.extend(unknown_args)
+    cmd = vllm_server_command(model_name_or_path, args, unknown_args)
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -1245,6 +1255,15 @@ async def main():
     parser.add_argument("--target_longest_image_dim", type=int, help="Dimension on longest side to use for rendering the pdf pages", default=1288)
     parser.add_argument("--target_anchor_text_len", type=int, help="Maximum amount of anchor text to use (characters), not used for new models", default=-1)
     parser.add_argument("--guided_decoding", action="store_true", help="Enable guided decoding for model YAML type outputs")
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="Sampling temperature for each page's first attempt (default 0.1); retries keep the escalating schedule",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=None, help="Seed for reproducible runs: passed to vllm serve, and seed+attempt is sent with every request"
+    )
     parser.add_argument(
         "--disk_logging",
         type=str,

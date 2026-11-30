@@ -13,8 +13,6 @@ from olmocr.pipeline import (
     vllm_server_command,
 )
 
-pytestmark = pytest.mark.xfail(strict=True, reason="skeleton: --temperature/--seed not implemented yet")
-
 
 def make_args(**kw):
     base = dict(temperature=None, seed=None, max_page_retries=8, target_longest_image_dim=1288,
