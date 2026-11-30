@@ -84,6 +84,22 @@ vllm_queued_requests = None
 # Temperature values for retry attempts - higher temperature helps overcome repetition issues
 TEMPERATURE_BY_ATTEMPT = [0.1, 0.1, 0.2, 0.3, 0.5, 0.8, 0.9, 1.0]
 
+
+def sampling_overrides(args, attempt: int) -> dict:
+    """Temperature and seed for one request.
+
+    ``args.temperature``, when set, replaces the first attempt's
+    temperature; retries keep TEMPERATURE_BY_ATTEMPT so they can still
+    escape repetition.  ``args.seed``, when set, gives every request the
+    seed ``args.seed + attempt``.
+    """
+    raise NotImplementedError
+
+
+def vllm_server_command(model_name_or_path, args, unknown_args=None) -> list:
+    """The ``vllm serve`` command line; adds ``--seed`` when ``args.seed`` is set."""
+    raise NotImplementedError
+
 pdf_render_max_workers_limit = asyncio.BoundedSemaphore(int(float(os.environ.get("BEAKER_ASSIGNED_CPU_COUNT", max(1, multiprocessing.cpu_count() - 2)))))
 max_concurrent_requests_limit = asyncio.BoundedSemaphore(1)  # Actual value set by args in main()
 
